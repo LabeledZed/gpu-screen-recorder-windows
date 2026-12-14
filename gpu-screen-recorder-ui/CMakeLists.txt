@@ -21,7 +21,6 @@ set(GSR_UI_SOURCES
     src/gui/Widget.cpp
     src/gui/ScrollablePage.cpp
     src/gui/Button.cpp
-    src/gui/ControllerHotkeyButton.cpp
     src/gui/RadioButton.cpp
     src/gui/Entry.cpp
     src/gui/CheckBox.cpp
@@ -62,8 +61,6 @@ set(GSR_UI_SOURCES
     src/gui/Subsection.cpp
     src/gui/Tooltip.cpp
     src/GlobalHotkeys/GlobalHotkeysWin32.cpp
-    src/GlobalHotkeys/GlobalHotkeysJoystick_win32.cpp
-    src/GlobalHotkeys/ControllerHotkeys.cpp
     src/CursorTracker/CursorTrackerWin32.cpp
     src/RegionSelector/RegionSelectorWin32.cpp
     src/DesktopEnvironment/DesktopEnvironmentWin32.cpp

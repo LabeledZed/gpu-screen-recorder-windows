@@ -32,14 +32,6 @@ namespace gsr {
         std::string to_string(bool spaces = true, bool modifier_side = true) const;
     };
 
-    struct JoystickHotkey {
-        std::string buttons; // ControllerButton names joined by +, for example "guide+dpad_up". Empty if the hotkey is not set
-        bool hold = false;   // Trigger the hotkey after the buttons have been held for a while instead of immediately
-
-        bool operator==(const JoystickHotkey &other) const;
-        bool operator!=(const JoystickHotkey &other) const;
-    };
-
     struct AudioTrack {
         std::string name;
         std::vector<std::string> audio_inputs; // ids
@@ -94,17 +86,6 @@ namespace gsr {
         bool rounded_corners = true;
         bool show_tray_icon = true;
         std::string hotkeys_enable_option = "enable_hotkeys";
-        std::string joystick_hotkeys_enable_option = "disable_hotkeys";
-        std::string joystick_button_icons = "generic";
-        JoystickHotkey joystick_toggle_show_hotkey;
-        JoystickHotkey joystick_toggle_replay_hotkey;
-        JoystickHotkey joystick_save_replay_hotkey;
-        JoystickHotkey joystick_save_1_min_replay_hotkey;
-        JoystickHotkey joystick_save_10_min_replay_hotkey;
-        JoystickHotkey joystick_toggle_record_hotkey;
-        JoystickHotkey joystick_record_pause_unpause_hotkey;
-        JoystickHotkey joystick_stream_start_stop_hotkey;
-        JoystickHotkey joystick_take_screenshot_hotkey;
         std::string tint_color;
         std::string notification_speed = "normal";
         std::string language;
@@ -274,7 +255,6 @@ namespace gsr {
         bool operator!=(const Config &other);
 
         void set_hotkeys_to_default();
-        void set_joystick_hotkeys_to_default();
 
         MainConfig main_config;
         StreamingConfig streaming_config;

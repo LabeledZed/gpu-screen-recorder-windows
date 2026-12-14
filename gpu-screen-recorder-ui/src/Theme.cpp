@@ -11,80 +11,6 @@ namespace gsr {
     static Theme *theme = nullptr;
     static ColorTheme *color_theme = nullptr;
 
-    // Indexed by ControllerButton
-    static const char *playstation_button_images[(int)ControllerButton::COUNT] = {
-        "ps4_home.png",
-        "ps4_options.png",
-        "ps4_share.png",
-        "xbox_share.png", // Only xbox series controllers have this button
-        "ps4_cross.png",
-        "ps4_circle.png",
-        "ps4_square.png",
-        "ps4_triangle.png",
-        "ps4_l1.png",
-        "ps4_r1.png",
-        "ps4_l2.png",
-        "ps4_r2.png",
-        "ps4_l3.png",
-        "ps4_r3.png",
-        "ps4_dpad_up.png",
-        "ps4_dpad_down.png",
-        "ps4_dpad_left.png",
-        "ps4_dpad_right.png"
-    };
-
-    // Indexed by ControllerButton
-    static const char *xbox_button_images[(int)ControllerButton::COUNT] = {
-        "xbox_guide.png",
-        "xbox_menu.png",
-        "xbox_view.png",
-        "xbox_share.png",
-        "xbox_a.png",
-        "xbox_b.png",
-        "xbox_x.png",
-        "xbox_y.png",
-        "xbox_lb.png",
-        "xbox_rb.png",
-        "xbox_lt.png",
-        "xbox_rt.png",
-        "xbox_ls.png",
-        "xbox_rs.png",
-        "xbox_dpad_up.png",
-        "xbox_dpad_down.png",
-        "xbox_dpad_left.png",
-        "xbox_dpad_right.png"
-    };
-
-    // Indexed by ControllerButton
-    static const char *generic_button_images[(int)ControllerButton::COUNT] = {
-        "generic_home.png",
-        "generic_start.png",
-        "generic_select.png",
-        "xbox_share.png",
-        "generic_south.png",
-        "generic_east.png",
-        "generic_west.png",
-        "generic_north.png",
-        "generic_l1.png",
-        "generic_r1.png",
-        "generic_l2.png",
-        "generic_r2.png",
-        "generic_l3.png",
-        "generic_r3.png",
-        "xbox_dpad_up.png",
-        "xbox_dpad_down.png",
-        "xbox_dpad_left.png",
-        "xbox_dpad_right.png"
-    };
-
-    ControllerButtonIcons controller_button_icons_from_string(const std::string &str) {
-        if(str == "playstation")
-            return ControllerButtonIcons::PLAYSTATION;
-        if(str == "generic")
-            return ControllerButtonIcons::GENERIC;
-        return ControllerButtonIcons::XBOX;
-    }
-
     static mgl::Color gpu_vendor_to_color(GpuVendor vendor) {
         switch(vendor) {
             case GpuVendor::UNKNOWN:  return mgl::Color(221, 0, 49);
@@ -259,20 +185,6 @@ namespace gsr {
         if(!theme->info_texture.load_from_file((resources_path + "images/info.png").c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
             goto error;
 
-        for(int i = 0; i < (int)ControllerButton::COUNT; ++i) {
-            const char *playstation_image = playstation_button_images[i];
-            if(!theme->playstation_button_textures[i].load_from_file((resources_path + "images/" + playstation_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-                goto error;
-
-            const char *xbox_image = xbox_button_images[i];
-            if(!theme->xbox_button_textures[i].load_from_file((resources_path + "images/" + xbox_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-                goto error;
-
-            const char *generic_image = generic_button_images[i];
-            if(!theme->generic_button_textures[i].load_from_file((resources_path + "images/" + generic_image).c_str(), mgl::Texture::LoadOptions{false, false, MGL_TEXTURE_SCALE_LINEAR_MIPMAP}))
-                goto error;
-        }
-
         theme->rounded_corners.enabled = config.main_config.rounded_corners;
         load_squircle_shader(resources_path);
 
@@ -288,18 +200,6 @@ namespace gsr {
             delete theme;
             theme = nullptr;
         }
-    }
-
-    mgl::Texture* get_controller_button_texture(ControllerButton button, ControllerButtonIcons icons) {
-        if(button >= ControllerButton::COUNT)
-            return nullptr;
-
-        switch(icons) {
-            case ControllerButtonIcons::PLAYSTATION: return &get_theme().playstation_button_textures[(int)button];
-            case ControllerButtonIcons::XBOX:        return &get_theme().xbox_button_textures[(int)button];
-            case ControllerButtonIcons::GENERIC:     return &get_theme().generic_button_textures[(int)button];
-        }
-        return nullptr;
     }
 
     Theme& get_theme() {

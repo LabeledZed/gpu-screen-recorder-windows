@@ -7,7 +7,7 @@
 #include "RecordedVideos.hpp"
 #include "gui/VideoEditorContext.hpp"
 #include "WindowUtils.hpp"
-#include "GlobalHotkeys/GlobalHotkeysJoystick.hpp"
+#include "GlobalHotkeys/GlobalHotkeys.hpp"
 #include "AudioPlayer.hpp"
 #include "Clipboard/Clipboard.hpp"
 #include "CursorTracker/CursorTracker.hpp"
@@ -147,10 +147,7 @@ namespace gsr {
 
         void unbind_all_keyboard_hotkeys();
         void rebind_all_keyboard_hotkeys();
-        void unbind_all_joystick_hotkeys();
         void recreate_global_hotkeys(std::string_view hotkey_option);
-        void recreate_joystick_hotkeys(std::string_view hotkey_enable_option);
-        void rebind_all_joystick_hotkeys();
         // Returns false if the event was consumed by the global hotkeys
         bool forward_event_to_global_hotkeys(mgl::Event &event);
 
@@ -281,7 +278,6 @@ namespace gsr {
         std::string exit_reason;
 
         std::unique_ptr<GlobalHotkeys> global_hotkeys = nullptr;
-        std::unique_ptr<GlobalHotkeysJoystick> global_hotkeys_js = nullptr;
         Display *x11_dpy = nullptr;
         std::string gsr_ipc_socket_path;
         std::string gsr_output_buf;

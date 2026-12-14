@@ -118,14 +118,6 @@ namespace gsr {
         return result;
     }
 
-    bool JoystickHotkey::operator==(const JoystickHotkey &other) const {
-        return buttons == other.buttons && hold == other.hold;
-    }
-
-    bool JoystickHotkey::operator!=(const JoystickHotkey &other) const {
-        return !operator==(other);
-    }
-
     bool AudioTrack::operator==(const AudioTrack &other) const {
         return audio_inputs == other.audio_inputs && application_audio_invert == other.application_audio_invert;
     }
@@ -139,7 +131,6 @@ namespace gsr {
         const std::string default_pictures_save_directory = get_pictures_dir();
 
         set_hotkeys_to_default();
-        set_joystick_hotkeys_to_default();
 
         std::vector<std::string> default_audio_inputs = { "default_output" };
         if(!capture_options.monitors.empty()) {
@@ -201,18 +192,6 @@ namespace gsr {
         // The user can either set the hotkeys or click the button to set the hotkeys to default to automatically set them.
     }
 
-    void Config::set_joystick_hotkeys_to_default() {
-        main_config.joystick_toggle_show_hotkey = {"guide+menu", false};
-        main_config.joystick_toggle_replay_hotkey = {"guide+dpad_right", false};
-        main_config.joystick_save_replay_hotkey = {"guide+dpad_down", false};
-        main_config.joystick_save_1_min_replay_hotkey = {"guide+a", false};
-        main_config.joystick_save_10_min_replay_hotkey = {"guide+y", false};
-        main_config.joystick_toggle_record_hotkey = {"guide+dpad_left", false};
-        main_config.joystick_record_pause_unpause_hotkey = {"", false};
-        main_config.joystick_stream_start_stop_hotkey = {"", false};
-        main_config.joystick_take_screenshot_hotkey = {"guide+dpad_up", false};
-    }
-
     static std::optional<KeyValue> parse_key_value(std::string_view line) {
         const size_t space_index = line.find(' ');
         if(space_index == std::string_view::npos)
@@ -220,7 +199,7 @@ namespace gsr {
         return KeyValue{line.substr(0, space_index), line.substr(space_index + 1)};
     }
 
-    using ConfigValue = std::variant<bool*, std::string*, int32_t*, double*, ConfigHotkey*, JoystickHotkey*, std::vector<std::string>*, std::vector<AudioTrack>*>;
+    using ConfigValue = std::variant<bool*, std::string*, int32_t*, double*, ConfigHotkey*, std::vector<std::string>*, std::vector<AudioTrack>*>;
 
     static std::map<std::string_view, ConfigValue> get_config_options(Config &config) {
         return {
@@ -234,17 +213,6 @@ namespace gsr {
             {"main.windowed_pages_width", &config.main_config.windowed_pages_width},
             {"main.windowed_pages_height", &config.main_config.windowed_pages_height},
             {"main.hotkeys_enable_option", &config.main_config.hotkeys_enable_option},
-            {"main.joystick_hotkeys_enable_option", &config.main_config.joystick_hotkeys_enable_option},
-            {"main.joystick_button_icons", &config.main_config.joystick_button_icons},
-            {"main.joystick_toggle_show_hotkey", &config.main_config.joystick_toggle_show_hotkey},
-            {"main.joystick_toggle_replay_hotkey", &config.main_config.joystick_toggle_replay_hotkey},
-            {"main.joystick_save_replay_hotkey", &config.main_config.joystick_save_replay_hotkey},
-            {"main.joystick_save_1_min_replay_hotkey", &config.main_config.joystick_save_1_min_replay_hotkey},
-            {"main.joystick_save_10_min_replay_hotkey", &config.main_config.joystick_save_10_min_replay_hotkey},
-            {"main.joystick_toggle_record_hotkey", &config.main_config.joystick_toggle_record_hotkey},
-            {"main.joystick_record_pause_unpause_hotkey", &config.main_config.joystick_record_pause_unpause_hotkey},
-            {"main.joystick_stream_start_stop_hotkey", &config.main_config.joystick_stream_start_stop_hotkey},
-            {"main.joystick_take_screenshot_hotkey", &config.main_config.joystick_take_screenshot_hotkey},
             {"main.tint_color", &config.main_config.tint_color},
             {"main.notification_speed", &config.main_config.notification_speed},
             {"main.language", &config.main_config.language},
@@ -538,13 +506,6 @@ namespace gsr {
         return picojson::value(std::move(result));
     }
 
-    static picojson::value to_json(const JoystickHotkey &hotkey) {
-        picojson::object result;
-        result["buttons"] = to_json(hotkey.buttons);
-        result["hold"] = to_json(hotkey.hold);
-        return picojson::value(std::move(result));
-    }
-
     template <typename T>
     static picojson::value to_json(const std::vector<T> &items) {
         picojson::array result;
@@ -601,12 +562,6 @@ namespace gsr {
             return false;
 
         return true;
-    }
-
-    static bool from_json(const picojson::value &json, JoystickHotkey &hotkey) {
-        return json.is<picojson::object>()
-            && from_json(json.get("buttons"), hotkey.buttons)
-            && from_json(json.get("hold"), hotkey.hold);
     }
 
     template <typename T>
@@ -697,7 +652,7 @@ namespace gsr {
                 return true;
 
             auto it = config_options.find(key_value->key);
-            if(it == config_options.end() || std::holds_alternative<JoystickHotkey*>(it->second))
+            if(it == config_options.end())
                 return true;
 
             if(std::holds_alternative<bool*>(it->second)) {

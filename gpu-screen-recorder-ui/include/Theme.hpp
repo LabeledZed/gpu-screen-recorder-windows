@@ -4,7 +4,6 @@
 #include <mglpp/graphics/Color.hpp>
 #include <mglpp/graphics/Texture.hpp>
 #include <mglpp/graphics/Shader.hpp>
-#include "GlobalHotkeys/ControllerHotkeys.hpp"
 
 #include <memory>
 #include <string>
@@ -72,11 +71,6 @@ namespace gsr {
         mgl::Texture info_texture;
         mgl::Texture question_mark_texture;
 
-        // Indexed by ControllerButton
-        mgl::Texture playstation_button_textures[(int)ControllerButton::COUNT];
-        mgl::Texture xbox_button_textures[(int)ControllerButton::COUNT];
-        mgl::Texture generic_button_textures[(int)ControllerButton::COUNT];
-
         RoundedCorners rounded_corners;
 
         double double_click_timeout_seconds = 0.4;
@@ -86,18 +80,9 @@ namespace gsr {
         void set_window_size(mgl::vec2f window_size);
     };
 
-    enum class ControllerButtonIcons {
-        XBOX,
-        PLAYSTATION,
-        GENERIC
-    };
-
-    ControllerButtonIcons controller_button_icons_from_string(const std::string &str);
-
     bool init_theme(const Config &config, const std::string &resources_path);
     void deinit_theme();
     Theme& get_theme();
-    mgl::Texture* get_controller_button_texture(ControllerButton button, ControllerButtonIcons icons);
 
     struct ColorTheme {
         mgl::Color tint_color = mgl::Color(118, 185, 0);

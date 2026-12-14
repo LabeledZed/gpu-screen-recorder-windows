@@ -184,10 +184,6 @@ namespace gsr {
             app.recreate_global_hotkeys(hotkey_option);
         };
 
-        page->on_joystick_hotkey_changed = [this](std::string_view hotkey_option) {
-            app.recreate_joystick_hotkeys(hotkey_option);
-        };
-
         page->on_page_closed = [this]() {
             if(front_page)
                 front_page->set_hotkeys(app.get_config());

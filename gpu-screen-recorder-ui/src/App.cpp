@@ -501,9 +501,6 @@ namespace gsr {
         if(global_hotkeys)
             global_hotkeys->poll_events();
 
-        if(global_hotkeys_js)
-            global_hotkeys_js->poll_events();
-
         if(gsr::get_frame_start_time_seconds() - cursor_tracker_update_time >= cursor_tracker_update_timeout_seconds) {
             cursor_tracker_update_time = gsr::get_frame_start_time_seconds();
             if(cursor_tracker)
@@ -1194,17 +1191,6 @@ namespace gsr {
         unbind_all_keyboard_hotkeys();
         if(global_hotkeys)
             bind_keyboard_hotkeys(global_hotkeys.get(), this, on_region_selected != nullptr);
-    }
-
-    void App::unbind_all_joystick_hotkeys() {
-    }
-
-    void App::recreate_joystick_hotkeys(std::string_view hotkey_enable_option) {
-        global_hotkeys_js.reset();
-        (void)hotkey_enable_option;
-    }
-
-    void App::rebind_all_joystick_hotkeys() {
     }
 
     void App::set_notification_speed(NotificationSpeed notification_speed) {

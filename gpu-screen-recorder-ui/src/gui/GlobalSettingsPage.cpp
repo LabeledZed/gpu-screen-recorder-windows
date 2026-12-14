@@ -16,7 +16,6 @@
 #include "../../include/gui/CheckBox.hpp"
 #include "../../include/gui/LineSeparator.hpp"
 #include "../../include/gui/CustomRendererWidget.hpp"
-#include "../../include/gui/ControllerHotkeyButton.hpp"
 #include "../../include/gui/Utils.hpp"
 
 #include <assert.h>
@@ -112,11 +111,6 @@ namespace gsr {
 
         auto hotkey_overlay = std::make_unique<CustomRendererWidget>(get_size());
         hotkey_overlay->draw_handler = [this](mgl::Window &window, mgl::vec2f, mgl::vec2f) {
-            if(configure_joystick_hotkey_index != -1) {
-                draw_configure_joystick_hotkey_overlay(window);
-                return;
-            }
-
             Button *configure_hotkey_button = configure_hotkey_get_button_by_active_type();
             if(!configure_hotkey_button)
                 return;
@@ -232,20 +226,6 @@ namespace gsr {
             config.main_config.hotkeys_enable_option = std::string(id);
             if(on_keyboard_hotkey_changed)
                 on_keyboard_hotkey_changed(id);
-            return true;
-        };
-        return enable_hotkeys_radio_button;
-    }
-
-    std::unique_ptr<RadioButton> GlobalSettingsPage::create_enable_joystick_hotkeys_button() {
-        auto enable_hotkeys_radio_button = std::make_unique<RadioButton>(get_theme().body_font_desc.c_str(), RadioButton::Orientation::HORIZONTAL);
-        enable_joystick_hotkeys_radio_button_ptr = enable_hotkeys_radio_button.get();
-        enable_hotkeys_radio_button->add_item(TR("Yes"), "enable_hotkeys");
-        enable_hotkeys_radio_button->add_item(TR("No"), "disable_hotkeys");
-        enable_hotkeys_radio_button->on_selection_changed = [&](std::string_view, std::string_view id) {
-            config.main_config.joystick_hotkeys_enable_option = id;
-            if(on_joystick_hotkey_changed)
-                on_joystick_hotkey_changed(id);
             return true;
         };
         return enable_hotkeys_radio_button;
@@ -515,111 +495,6 @@ namespace gsr {
         return subsection;
     }
 
-    std::unique_ptr<List> GlobalSettingsPage::create_joystick_button_icons_options() {
-        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
-        list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Controller button icons"), get_color_theme().text_color));
-
-        auto radio_button = std::make_unique<RadioButton>(get_theme().body_font_desc.c_str(), RadioButton::Orientation::HORIZONTAL);
-        joystick_button_icons_radio_button_ptr = radio_button.get();
-        radio_button->add_item("Xbox", "xbox");
-        radio_button->add_item("PlayStation", "playstation");
-        radio_button->add_item(TR("Generic"), "generic");
-        radio_button->on_selection_changed = [this](std::string_view, std::string_view id) {
-            config.main_config.joystick_button_icons = std::string(id);
-            load_joystick_hotkeys();
-            return true;
-        };
-        list->add_widget(std::move(radio_button));
-        return list;
-    }
-
-    std::unique_ptr<List> GlobalSettingsPage::create_joystick_hotkey_options(const char *label, const char *action_name, JoystickHotkey &hotkey) {
-        auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-        list->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), label, get_color_theme().text_color));
-
-        const int row_index = joystick_hotkey_rows.size();
-        auto hotkey_button = std::make_unique<ControllerHotkeyButton>(get_theme().body_font_desc.c_str(), get_color_theme().widget_bg_color);
-        hotkey_button->on_click = [this, row_index] {
-            configure_joystick_hotkey_start(row_index);
-        };
-        ControllerHotkeyButton *hotkey_button_ptr = hotkey_button.get();
-        list->add_widget(std::move(hotkey_button));
-
-        auto press_hold_radio_button = std::make_unique<RadioButton>(get_theme().body_font_desc.c_str(), RadioButton::Orientation::HORIZONTAL);
-        press_hold_radio_button->add_item(TR("Press"), "press");
-        press_hold_radio_button->add_item(TR("Hold"), "hold");
-        press_hold_radio_button->on_selection_changed = [this, row_index](std::string_view, std::string_view id) {
-            JoystickHotkey &hotkey = *joystick_hotkey_rows[row_index].hotkey;
-            const bool hold = id == "hold";
-            if(hotkey.hold == hold)
-                return true;
-
-            const int conflicting_row_index = find_conflicting_joystick_hotkey_row(row_index, controller_buttons_from_string(hotkey.buttons), hold);
-            if(conflicting_row_index != -1) {
-                const std::string error_msg = TRF("The hotkey conflicts with the hotkey for \"%s\"", joystick_hotkey_rows[conflicting_row_index].action_name.c_str());
-                app->show_notification(error_msg.c_str(), 3.0, mgl::Color(255, 0, 0, 255), mgl::Color(255, 0, 0, 255), NotificationType::NONE);
-                return false;
-            }
-
-            hotkey.hold = hold;
-            app->rebind_all_joystick_hotkeys();
-            return true;
-        };
-        RadioButton *press_hold_radio_button_ptr = press_hold_radio_button.get();
-        list->add_widget(std::move(press_hold_radio_button));
-
-        joystick_hotkey_rows.push_back({action_name, &hotkey, hotkey_button_ptr, press_hold_radio_button_ptr});
-        return list;
-    }
-
-    std::unique_ptr<List> GlobalSettingsPage::create_joystick_hotkey_control_buttons() {
-        auto list = std::make_unique<List>(List::Orientation::HORIZONTAL, List::Alignment::CENTER);
-
-        auto clear_hotkeys_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Clear hotkeys"), mgl::vec2f(0.0f, 0.0f), get_color_theme().widget_bg_color);
-        clear_hotkeys_button->on_click = [this] {
-            for(JoystickHotkeyRow &row : joystick_hotkey_rows) {
-                *row.hotkey = JoystickHotkey{};
-            }
-            load_joystick_hotkeys();
-            app->rebind_all_joystick_hotkeys();
-        };
-        list->add_widget(std::move(clear_hotkeys_button));
-
-        auto reset_hotkeys_button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), TR("Reset hotkeys to default"), mgl::vec2f(0.0f, 0.0f), get_color_theme().widget_bg_color);
-        reset_hotkeys_button->on_click = [this] {
-            config.set_joystick_hotkeys_to_default();
-            load_joystick_hotkeys();
-            app->rebind_all_joystick_hotkeys();
-        };
-        list->add_widget(std::move(reset_hotkeys_button));
-
-        return list;
-    }
-
-    std::unique_ptr<Subsection> GlobalSettingsPage::create_controller_hotkey_subsection() {
-        auto list = std::make_unique<List>(List::Orientation::VERTICAL);
-        List *list_ptr = list.get();
-        auto subsection = std::make_unique<Subsection>(TR("Controller hotkeys"), std::move(list));
-
-        list_ptr->add_widget(std::make_unique<Label>(get_theme().body_font_desc.c_str(), TR("Enable controller hotkeys?"), get_color_theme().text_color));
-        list_ptr->add_widget(create_enable_joystick_hotkeys_button());
-        list_ptr->add_widget(create_joystick_button_icons_options());
-        list_ptr->add_widget(std::make_unique<LineSeparator>(LineSeparator::Orientation::HORIZONTAL));
-
-        MainConfig &main_config = config.main_config;
-        joystick_hotkey_rows.clear();
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Show/hide UI:"), TR("Show/hide UI"), main_config.joystick_toggle_show_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Turn replay on/off:"), TR("Turn replay on/off"), main_config.joystick_toggle_replay_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Save replay:"), TR("Save replay"), main_config.joystick_save_replay_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Save 1 minute replay:"), TR("Save 1 minute replay"), main_config.joystick_save_1_min_replay_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Save 10 minute replay:"), TR("Save 10 minute replay"), main_config.joystick_save_10_min_replay_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Start/stop recording:"), TR("Start/stop recording"), main_config.joystick_toggle_record_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Pause/unpause recording:"), TR("Pause/unpause recording"), main_config.joystick_record_pause_unpause_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_options(TR("Take a screenshot:"), TR("Take a screenshot"), main_config.joystick_take_screenshot_hotkey));
-        list_ptr->add_widget(create_joystick_hotkey_control_buttons());
-        return subsection;
-    }
-
     std::unique_ptr<Button> GlobalSettingsPage::create_open_settings_button(const char *text, std::function<void()> open_settings_page) {
         auto button = std::make_unique<Button>(get_theme().body_font_desc.c_str(), text, mgl::vec2f(0.0f, 0.0f), get_color_theme().widget_bg_color);
         button->on_click = std::move(open_settings_page);
@@ -797,17 +672,6 @@ namespace gsr {
     }
 
     void GlobalSettingsPage::update() {
-        if(configure_joystick_hotkey_index == -1 || !global_hotkeys_js_keybind)
-            return;
-
-        const uint32_t capture_buttons = global_hotkeys_js_keybind->get_capture_buttons();
-        const ControllerCaptureResult capture_result = global_hotkeys_js_keybind->take_capture_result();
-        if(capture_result.type == ControllerCaptureResultType::NONE && capture_buttons == configure_joystick_hotkey_capture_buttons)
-            return;
-
-        configure_joystick_hotkey_capture_buttons = capture_buttons;
-        configure_joystick_hotkey_on_capture_result(capture_result);
-        request_redraw();
     }
 
     void GlobalSettingsPage::on_navigate_away_from_page() {
@@ -853,14 +717,6 @@ namespace gsr {
             screenshot_window_hotkey_row_ptr->set_visible(enabled);
     }
 
-    void GlobalSettingsPage::load_joystick_hotkeys() {
-        const ControllerButtonIcons icons = controller_button_icons_from_string(config.main_config.joystick_button_icons);
-        for(JoystickHotkeyRow &row : joystick_hotkey_rows) {
-            row.button->set_buttons(controller_buttons_from_string(row.hotkey->buttons), icons);
-            row.press_hold_radio_button->set_selected_item(row.hotkey->hold ? "hold" : "press", false, false);
-        }
-    }
-
     void GlobalSettingsPage::load_hotkeys() {
         turn_replay_on_off_button_ptr->set_text(config.replay_config.start_stop_hotkey.to_string());
         save_replay_button_ptr->set_text(config.replay_config.save_hotkey.to_string());
@@ -884,16 +740,11 @@ namespace gsr {
 
     void GlobalSettingsPage::save() {
         configure_hotkey_cancel();
-        configure_joystick_hotkey_cancel();
-        if(joystick_button_icons_radio_button_ptr)
-            config.main_config.joystick_button_icons = joystick_button_icons_radio_button_ptr->get_selected_id();
         config.main_config.tint_color = tint_color_radio_button_ptr->get_selected_id();
         config.main_config.rounded_corners = rounded_corners_checkbox_ptr->is_checked();
         config.main_config.hotkeys_enable_option = enable_keyboard_hotkeys_radio_button_ptr->get_selected_id();
         if(config.main_config.hotkeys_enable_option == "disable_hotkeys" || config.main_config.hotkeys_enable_option.empty())
             config.main_config.hotkeys_enable_option = "enable_hotkeys";
-        if(enable_joystick_hotkeys_radio_button_ptr)
-            config.main_config.joystick_hotkeys_enable_option = enable_joystick_hotkeys_radio_button_ptr->get_selected_id();
         config.main_config.notification_speed = notification_speed_button_ptr->get_selected_id();
         config.main_config.language = language_combo_box_ptr->get_selected_id();
         config.main_config.exclude_metadata = exclude_metadata_checkbox_ptr->is_checked();
@@ -906,22 +757,6 @@ namespace gsr {
     bool GlobalSettingsPage::on_event(mgl::Event &event, mgl::Window &window, mgl::vec2f offset) {
         if(!StaticPage::on_event(event, window, offset))
             return false;
-
-        if(configure_joystick_hotkey_index != -1) {
-            if(event.type == mgl::Event::KeyPressed) {
-                if(event.key.code == mgl::Keyboard::Backspace)
-                    configure_joystick_hotkey_stop_and_save(0);
-                return false;
-            } else if(event.type == mgl::Event::KeyReleased) {
-                if(event.key.code == mgl::Keyboard::Escape)
-                    configure_joystick_hotkey_cancel();
-                return false;
-            } else if(event.type == mgl::Event::MouseButtonPressed) {
-                configure_joystick_hotkey_cancel();
-                return false;
-            }
-            return true;
-        }
 
         if(configure_hotkey_type == ConfigureHotkeyType::NONE)
             return true;
@@ -1178,141 +1013,5 @@ namespace gsr {
         app->rebind_all_keyboard_hotkeys();
     }
 
-    GlobalSettingsPage::~GlobalSettingsPage() {
-        global_hotkeys_js_keybind.reset();
-    }
-
-    void GlobalSettingsPage::configure_joystick_hotkey_start(int row_index) {
-        if(row_index < 0 || row_index >= (int)joystick_hotkey_rows.size())
-            return;
-
-        global_hotkeys_js_keybind = std::make_unique<GlobalHotkeysJoystick>();
-        if(!global_hotkeys_js_keybind->start()) {
-            fprintf(stderr, "Warning: failed to start joystick hotkeys for capturing a hotkey\n");
-            global_hotkeys_js_keybind.reset();
-            app->show_notification(TR("Failed to read controller input"), 3.0, mgl::Color(255, 0, 0, 255), mgl::Color(255, 0, 0, 255), NotificationType::NONE);
-            return;
-        }
-
-        app->unbind_all_joystick_hotkeys();
-        global_hotkeys_js_keybind->start_capture();
-
-        configure_joystick_hotkey_index = row_index;
-        configure_joystick_hotkey_error.clear();
-        content_page_ptr->set_visible(false);
-        hotkey_overlay_ptr->set_visible(true);
-    }
-
-    void GlobalSettingsPage::configure_joystick_hotkey_cancel() {
-        if(configure_joystick_hotkey_index == -1)
-            return;
-
-        global_hotkeys_js_keybind.reset();
-        app->rebind_all_joystick_hotkeys();
-        configure_joystick_hotkey_index = -1;
-        configure_joystick_hotkey_error.clear();
-        content_page_ptr->set_visible(true);
-        hotkey_overlay_ptr->set_visible(false);
-    }
-
-    void GlobalSettingsPage::configure_joystick_hotkey_on_capture_result(ControllerCaptureResult result) {
-        if(configure_joystick_hotkey_index == -1)
-            return;
-
-        switch(result.type) {
-            case ControllerCaptureResultType::NONE:
-                break;
-            case ControllerCaptureResultType::NEEDS_SECOND_BUTTON:
-                configure_joystick_hotkey_error = TR("This button can't be used alone, press it together with another button.");
-                break;
-            case ControllerCaptureResultType::CAPTURED:
-                configure_joystick_hotkey_stop_and_save(result.buttons);
-                break;
-        }
-    }
-
-    int GlobalSettingsPage::find_conflicting_joystick_hotkey_row(int row_index, uint32_t buttons, bool hold) const {
-        for(int i = 0; i < (int)joystick_hotkey_rows.size(); ++i) {
-            if(i == row_index)
-                continue;
-
-            const JoystickHotkey &other_hotkey = *joystick_hotkey_rows[i].hotkey;
-            if(controller_hotkeys_conflict(buttons, hold, controller_buttons_from_string(other_hotkey.buttons), other_hotkey.hold))
-                return i;
-        }
-        return -1;
-    }
-
-    void GlobalSettingsPage::configure_joystick_hotkey_stop_and_save(uint32_t buttons) {
-        if(configure_joystick_hotkey_index == -1)
-            return;
-
-        JoystickHotkeyRow &row = joystick_hotkey_rows[configure_joystick_hotkey_index];
-        bool hold = row.hotkey->hold;
-        int conflicting_row_index = find_conflicting_joystick_hotkey_row(configure_joystick_hotkey_index, buttons, hold);
-        // If the buttons are already used for another hotkey with the same press/hold mode, then use the other mode
-        // for this hotkey instead (if it's free), so that the same buttons can be used for both a press and a hold hotkey
-        if(conflicting_row_index != -1 && find_conflicting_joystick_hotkey_row(configure_joystick_hotkey_index, buttons, !hold) == -1) {
-            hold = !hold;
-            conflicting_row_index = -1;
-        }
-
-        if(conflicting_row_index != -1) {
-            configure_joystick_hotkey_error = TRF("The hotkey conflicts with the hotkey for \"%s\"", joystick_hotkey_rows[conflicting_row_index].action_name.c_str());
-            global_hotkeys_js_keybind->start_capture();
-            return;
-        }
-
-        row.hotkey->buttons = controller_buttons_to_string(buttons);
-        row.hotkey->hold = hold;
-        configure_joystick_hotkey_cancel();
-        load_joystick_hotkeys();
-    }
-
-    void GlobalSettingsPage::draw_configure_joystick_hotkey_overlay(mgl::Window &window) {
-        if(configure_joystick_hotkey_index == -1)
-            return;
-
-        const JoystickHotkeyRow &row = joystick_hotkey_rows[configure_joystick_hotkey_index];
-        mgl::Text title_text(TRF("Press a controller button combination to use for the hotkey: \"%s\"", row.action_name.c_str()), get_theme().title_font_desc.c_str());
-        mgl::Text error_text(configure_joystick_hotkey_error, get_theme().body_font_desc.c_str());
-        error_text.set_color(mgl::Color(255, 0, 0, 255));
-        mgl::Text description_text(TR("Use one button or two buttons pressed together. Only the home, select, share and view buttons can be used alone.\nPress Esc or click to cancel or press Backspace to remove the hotkey."), get_theme().body_font_desc.c_str());
-
-        ControllerButtonsText buttons_text(get_theme().body_font_desc.c_str());
-        buttons_text.set_buttons(global_hotkeys_js_keybind->get_capture_buttons(), controller_button_icons_from_string(config.main_config.joystick_button_icons));
-        const float icon_height = (int)(title_text.get_bounds().size.y * 1.2f);
-        const mgl::vec2f buttons_size = buttons_text.get_size(icon_height);
-
-        const float text_max_width = std::max(std::max(title_text.get_bounds().size.x, error_text.get_bounds().size.x), std::max(buttons_size.x, description_text.get_bounds().size.x));
-
-        const float padding_horizontal = int(get_theme().scale_height * 0.01f);
-        const float padding_vertical = int(get_theme().scale_height * 0.01f);
-
-        const mgl::vec2f bg_size = mgl::vec2f(text_max_width + padding_horizontal*2.0f, get_theme().scale_height * 0.17f).floor();
-        const mgl::vec2f bg_pos = (get_theme().window_size*0.5f - bg_size*0.5f).floor();
-        const float tint_height = int(0.004f * get_theme().scale_height);
-        draw_rectangle_with_top_accent(window, bg_pos - mgl::vec2f(0.0f, tint_height), bg_size + mgl::vec2f(0.0f, tint_height), get_color_theme().page_bg_color, get_color_theme().tint_color, tint_height);
-
-        title_text.set_position(mgl::vec2f(bg_pos + mgl::vec2f(bg_size.x*0.5f - title_text.get_bounds().size.x*0.5f, padding_vertical)).floor());
-        description_text.set_position(mgl::vec2f(bg_pos + mgl::vec2f(bg_size.x*0.5f - description_text.get_bounds().size.x*0.5f, bg_size.y - description_text.get_bounds().size.y - padding_vertical)).floor());
-        error_text.set_position(mgl::vec2f(bg_pos.x + bg_size.x*0.5f - error_text.get_bounds().size.x*0.5f, description_text.get_position().y - error_text.get_bounds().size.y - padding_vertical).floor());
-
-        window.draw(title_text);
-
-        const float title_text_bottom = title_text.get_position().y + title_text.get_bounds().size.y;
-        const mgl::vec2f buttons_pos = mgl::vec2f(
-            bg_pos.x + bg_size.x*0.5f - buttons_size.x*0.5f,
-            title_text_bottom + (error_text.get_position().y - title_text_bottom) * 0.5f - buttons_size.y*0.5f
-        ).floor();
-        buttons_text.draw(window, buttons_pos, icon_height);
-
-        const float caret_padding_x = int(0.001f * get_theme().scale_height);
-        const mgl::vec2f caret_size = mgl::vec2f(std::max(2.0f, 0.002f * get_theme().scale_height), icon_height).floor();
-        draw_rectangle(window, buttons_pos + mgl::vec2f(buttons_size.x + caret_padding_x, 0.0f), caret_size, mgl::Color(255, 255, 255));
-
-        if(!configure_joystick_hotkey_error.empty())
-            window.draw(error_text);
-        window.draw(description_text);
-    }
+    GlobalSettingsPage::~GlobalSettingsPage() = default;
 }

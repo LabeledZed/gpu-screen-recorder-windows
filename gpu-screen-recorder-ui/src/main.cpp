@@ -7,7 +7,6 @@
 #include "../include/Theme.hpp"
 #include "../include/Tray/Tray.hpp"
 #include "../include/Translation.hpp"
-#include "../include/WaylandHostBridge.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -19,7 +18,6 @@
 #include <string.h>
 #include <limits.h>
 #include <locale.h> // setlocale
-#include <malloc.h>
 
 #include <mglpp/mglpp.hpp>
 #include <mglpp/system/Clock.hpp>
@@ -134,9 +132,6 @@ int main(int argc, char **argv) {
     gsr_win32_utf8_argv utf8_argv_state;
     gsr_win32_get_utf8_argv(&argc, &argv, &utf8_argv_state);
     setlocale(LC_ALL, "C"); // Sigh... stupid C
-#ifdef __GLIBC__
-    mallopt(M_MMAP_THRESHOLD, 65536);
-#endif
 
     const std::string resources_path = gsr::win32_get_exe_dir() + "/";
 
