@@ -1,0 +1,18 @@
+# Build & packaging outputs
+/build/
+/dist/
+*.obj
+*.o
+*.a
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# IDE / editor / OS files
+.vscode/
+.vs/
+.idea/
+CMakeUserPresets.json
+Thumbs.db
+desktop.ini

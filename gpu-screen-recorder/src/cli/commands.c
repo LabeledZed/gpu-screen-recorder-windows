@@ -1,0 +1,316 @@
+#include "../../include/cli/commands.h"
+#include "../../include/recorder/windowing.h"
+#include "../../include/recorder/codec_select.h"
+#include "../../include/recorder/error.h"
+#include "../../include/capture/v4l2.h"
+#include "../../include/window/window.h"
+#include "../../include/sound.h"
+#include "../../include/utils.h"
+#include "../../include/log.h"
+#ifdef GSR_APP_AUDIO
+#include "../../include/app_audio_win32.h"
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+
+#include <libavformat/avformat.h>
+
+#ifndef GSR_VERSION
+#define GSR_VERSION "unknown"
+#endif
+
+static void list_system_info(bool wayland) {
+    (void)wayland;
+    printf("display_server|x11\n");
+    bool supports_app_audio = false;
+#ifdef GSR_APP_AUDIO
+    supports_app_audio = gsr_win32_app_audio_is_supported();
+#endif
+    printf("supports_app_audio|%s\n", supports_app_audio ? "yes" : "no");
+}
+
+static void list_gpu_info(gsr_egl *egl) {
+    switch(egl->gpu_info.vendor) {
+        case GSR_GPU_VENDOR_AMD:
+            printf("vendor|amd\n");
+            break;
+        case GSR_GPU_VENDOR_INTEL:
+            printf("vendor|intel\n");
+            break;
+        case GSR_GPU_VENDOR_NVIDIA:
+            printf("vendor|nvidia\n");
+            break;
+        case GSR_GPU_VENDOR_BROADCOM:
+            printf("vendor|broadcom\n");
+            break;
+        case GSR_GPU_VENDOR_APPLE:
+            printf("vendor|apple\n");
+            break;
+        case GSR_GPU_VENDOR_UNKNOWN:
+            printf("vendor|unknown\n");
+            break;
+    }
+    printf("card_path|%s\n", egl->card_path);
+}
+
+typedef struct {
+    const char *name;
+    const gsr_supported_video_codec *supported_video_codec;
+} gsr_named_video_codec;
+
+static void list_video_codecs(const gsr_named_video_codec *video_codecs, int num_video_codecs, bool only_yuv444) {
+    for(int i = 0; i < num_video_codecs; ++i) {
+        const gsr_supported_video_codec *supported_video_codec = video_codecs[i].supported_video_codec;
+        if(supported_video_codec->supported && (!only_yuv444 || supported_video_codec->yuv444.supported))
+            puts(video_codecs[i].name);
+    }
+}
+
+static void list_supported_video_codecs(gsr_egl *egl) {
+    // Dont clean it up on purpose to increase shutdown speed
+    gsr_supported_video_codecs supported_video_codecs;
+    get_supported_video_codecs(egl, GSR_VIDEO_CODEC_H264, false, false, &supported_video_codecs);
+
+    gsr_supported_video_codecs supported_video_codecs_vulkan;
+    get_supported_video_codecs(egl, GSR_VIDEO_CODEC_H264_VULKAN, false, false, &supported_video_codecs_vulkan);
+
+    gsr_supported_video_codecs supported_video_codecs_software;
+    get_supported_video_codecs(egl, GSR_VIDEO_CODEC_H264, true, false, &supported_video_codecs_software);
+
+    set_supported_video_codecs_ffmpeg(&supported_video_codecs, &supported_video_codecs_vulkan, egl->gpu_info.vendor);
+
+    const gsr_named_video_codec video_codecs[] = {
+        { "h264",              &supported_video_codecs.h264 },
+        { "h264_software",     &supported_video_codecs_software.h264 },
+        { "hevc",              &supported_video_codecs.hevc },
+        { "hevc_hdr",          &supported_video_codecs.hevc_hdr },
+        { "hevc_10bit",        &supported_video_codecs.hevc_10bit },
+        { "av1",               &supported_video_codecs.av1 },
+        { "av1_hdr",           &supported_video_codecs.av1_hdr },
+        { "av1_10bit",         &supported_video_codecs.av1_10bit },
+        { "vp8",               &supported_video_codecs.vp8 },
+        { "vp9",               &supported_video_codecs.vp9 },
+        { "h264_vulkan",       &supported_video_codecs_vulkan.h264 },
+        { "hevc_vulkan",       &supported_video_codecs_vulkan.hevc },
+        { "hevc_hdr_vulkan",   &supported_video_codecs_vulkan.hevc_hdr },
+        { "hevc_10bit_vulkan", &supported_video_codecs_vulkan.hevc_10bit },
+        { "av1_vulkan",        &supported_video_codecs_vulkan.av1 },
+        { "av1_hdr_vulkan",    &supported_video_codecs_vulkan.av1_hdr },
+        { "av1_10bit_vulkan",  &supported_video_codecs_vulkan.av1_10bit },
+    };
+    const int num_video_codecs = sizeof(video_codecs) / sizeof(video_codecs[0]);
+
+    puts("section=video_codecs");
+    list_video_codecs(video_codecs, num_video_codecs, false);
+    puts("section=video_yuv444");
+    list_video_codecs(video_codecs, num_video_codecs, true);
+}
+
+void run_recording_saved_script_async(const char *script_file, const char *video_file, const char *type) {
+    char params[PATH_MAX * 2];
+    snprintf(params, sizeof(params), "\"%s\" \"%s\"", video_file ? video_file : "", type ? type : "");
+    WCHAR wscript[PATH_MAX];
+    WCHAR wparams[PATH_MAX * 2];
+    wscript[0] = L'\0';
+    wparams[0] = L'\0';
+    if(script_file)
+        MultiByteToWideChar(CP_UTF8, 0, script_file, -1, wscript, PATH_MAX);
+    MultiByteToWideChar(CP_UTF8, 0, params, -1, wparams, PATH_MAX * 2);
+    ShellExecuteW(NULL, L"open", wscript, wparams, NULL, SW_HIDE);
+}
+
+typedef struct {
+    const gsr_window *window;
+    int num_monitors;
+} capture_options_callback;
+
+static void output_monitor_info(const gsr_monitor *monitor, void *userdata) {
+    capture_options_callback *options = (capture_options_callback*)userdata;
+    if(gsr_window_get_display_server(options->window) == GSR_DISPLAY_SERVER_WAYLAND) {
+        vec2i monitor_size = monitor->size;
+        gsr_monitor_rotation monitor_rotation = GSR_MONITOR_ROT_0;
+        vec2i monitor_position = {0, 0};
+        drm_monitor_get_display_server_data(options->window, monitor, &monitor_rotation, &monitor_position);
+        if(monitor_rotation == GSR_MONITOR_ROT_90 || monitor_rotation == GSR_MONITOR_ROT_270)
+            {
+            const int tmp = monitor_size.x;
+            monitor_size.x = monitor_size.y;
+            monitor_size.y = tmp;
+        }
+        printf("%.*s|%dx%d\n", monitor->name_len, monitor->name, monitor_size.x, monitor_size.y);
+    } else {
+        printf("%.*s|%dx%d\n", monitor->name_len, monitor->name, monitor->size.x, monitor->size.y);
+    }
+    ++options->num_monitors;
+}
+
+static void camera_query_callback(const char *path, const gsr_capture_v4l2_supported_setup *setup, void *userdata) {
+    (void)userdata;
+    printf("%s|%ux%u@%uhz|%s\n", path, setup->resolution.width, setup->resolution.height, gsr_capture_v4l2_framerate_to_number(setup->framerate), gsr_capture_v4l2_pixfmt_to_string(setup->pixfmt));
+}
+
+static int list_monitors(const gsr_window *window) {
+    capture_options_callback options;
+    options.window = window;
+    options.num_monitors = 0;
+
+    for_each_active_monitor_output(window, NULL, GSR_CONNECTION_WIN32, output_monitor_info, &options);
+
+    return options.num_monitors;
+}
+
+static void list_supported_capture_options(const gsr_window *window) {
+    const bool wayland = gsr_window_get_display_server(window) == GSR_DISPLAY_SERVER_WAYLAND;
+    if(!wayland) {
+        puts("window");
+        puts("focused");
+    }
+
+    const int num_monitors = list_monitors(window);
+    if(num_monitors > 0)
+        puts("region");
+
+    gsr_capture_v4l2_list_devices(camera_query_callback, NULL);
+
+}
+
+int version_command(void *userdata) {
+    (void)userdata;
+    puts(GSR_VERSION);
+    fflush(stdout);
+    return 0;
+}
+
+int info_command(void *userdata) {
+    (void)userdata;
+    gsr_windowing windowing;
+    const gsr_windowing_params windowing_params = { .monitor_capture = true };
+    if(gsr_windowing_init(&windowing, &windowing_params) != GSR_ERROR_OK)
+        return 1;
+
+    if(gsr_windowing_load_egl(&windowing, &windowing_params) != GSR_ERROR_OK) {
+        gsr_windowing_deinit(&windowing);
+        return 22;
+    }
+
+    const bool wayland = gsr_windowing_is_wayland(&windowing);
+
+    av_log_set_level(AV_LOG_FATAL);
+
+    puts("section=system_info");
+    list_system_info(wayland);
+    if(windowing.egl.gpu_info.is_steam_deck)
+        puts("is_steam_deck|yes");
+    else
+        puts("is_steam_deck|no");
+    printf("gsr_version|%s\n", GSR_VERSION);
+    puts("section=gpu_info");
+    list_gpu_info(&windowing.egl);
+    list_supported_video_codecs(&windowing.egl);
+    puts("section=image_formats");
+    puts("jpeg");
+    puts("png");
+    puts("section=containers");
+    puts("mp4");
+    puts("mkv");
+    puts("webm");
+    puts("flv");
+    puts("mov");
+    puts("ts");
+    puts("m3u8");
+    puts("section=capture_options");
+    list_supported_capture_options(windowing.window);
+
+    fflush(stdout);
+    gsr_windowing_deinit(&windowing);
+    return 0;
+}
+
+int list_audio_devices_command(void *userdata) {
+    (void)userdata;
+    gsr_audio_devices audio_devices;
+    get_pulseaudio_inputs(&audio_devices);
+
+    if(audio_devices.default_output[0] != '\0')
+        puts("default_output|Default output");
+
+    if(audio_devices.default_input[0] != '\0')
+        puts("default_input|Default input");
+
+    for(size_t i = 0; i < audio_devices.num_items; ++i) {
+        printf("%s|%s\n", audio_devices.items[i].name, audio_devices.items[i].description);
+    }
+
+    gsr_audio_devices_deinit(&audio_devices);
+    fflush(stdout);
+    return 0;
+}
+
+static bool app_audio_query_callback(const char *app_name, void *userdata) {
+    (void)userdata;
+    puts(app_name);
+    return true;
+}
+
+int list_application_audio_command(void *userdata) {
+    (void)userdata;
+#ifdef GSR_APP_AUDIO
+    if(gsr_win32_app_audio_is_supported())
+        gsr_win32_app_audio_for_each_app(app_audio_query_callback, NULL);
+#endif
+
+    fflush(stdout);
+    return 0;
+}
+
+int list_v4l2_devices(void *userdata) {
+    (void)userdata;
+    gsr_capture_v4l2_list_devices(camera_query_callback, NULL);
+
+    fflush(stdout);
+    return 0;
+}
+
+/* |card_path| is ignored, the monitors of every gpu are listed. It's only used to skip loading opengl */
+int list_capture_options_command(const char *card_path, void *userdata) {
+    (void)userdata;
+    gsr_windowing windowing;
+    const gsr_windowing_params windowing_params = { .monitor_capture = true };
+    if(gsr_windowing_init(&windowing, &windowing_params) != GSR_ERROR_OK)
+        return 1;
+
+    if(!card_path && gsr_windowing_load_egl(&windowing, &windowing_params) != GSR_ERROR_OK) {
+        gsr_windowing_deinit(&windowing);
+        return 22;
+    }
+
+    list_supported_capture_options(windowing.window);
+
+    fflush(stdout);
+    gsr_windowing_deinit(&windowing);
+    return 0;
+}
+
+int list_monitors_command(void *userdata) {
+    (void)userdata;
+    gsr_windowing windowing;
+    const gsr_windowing_params windowing_params = { .monitor_capture = true };
+    if(gsr_windowing_init(&windowing, &windowing_params) != GSR_ERROR_OK)
+        return 1;
+
+    if(gsr_windowing_load_egl(&windowing, &windowing_params) != GSR_ERROR_OK) {
+        gsr_windowing_deinit(&windowing);
+        return 22;
+    }
+
+    list_monitors(windowing.window);
+
+    fflush(stdout);
+    gsr_windowing_deinit(&windowing);
+    return 0;
+}

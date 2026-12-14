@@ -1,0 +1,631 @@
+#include "../../include/recorder/audio_capture.h"
+#include "../../include/recorder/error.h"
+#include "../../include/recorder/audio_codec.h"
+#include "../../include/recorder/audio_resampler.h"
+#include "../../include/utils.h"
+#include "../../include/log.h"
+#ifdef GSR_APP_AUDIO
+#include "../../include/app_audio_win32.h"
+#endif
+
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <math.h>
+
+#include <libavutil/opt.h>
+#include <libavutil/time.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <objbase.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
+
+#define AUDIO_MAX_MISSING_FRAMES_WITHOUT_DATA 5
+#define AUDIO_MAX_EXCESS_FRAMES 3
+
+int gsr_audio_init_filter_graph(AVCodecContext *audio_codec_context, AVFilterGraph **graph, AVFilterContext **sink, AVFilterContext **src_filter_ctx, size_t num_sources) {
+    char ch_layout[64];
+    int err = 0;
+    ch_layout[0] = '\0';
+
+    // C89-style variable declaration to
+    // avoid problems because of goto
+    AVFilterGraph* filter_graph = NULL;
+    AVFilterContext* mix_ctx = NULL;
+
+    const AVFilter* mix_filter = NULL;
+    const AVFilter* abuffersink = NULL;
+    AVFilterContext* abuffersink_ctx = NULL;
+    char args[512] = { 0 };
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(7, 107, 100)
+    bool normalize = false;
+#endif
+
+    filter_graph = avfilter_graph_alloc();
+    if (!filter_graph) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "Unable to create filter graph");
+        err = AVERROR(ENOMEM);
+        goto fail;
+    }
+
+    for(size_t i = 0; i < num_sources; ++i) {
+        const AVFilter *abuffer = avfilter_get_by_name("abuffer");
+        if (!abuffer) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Could not find the abuffer filter");
+            err = AVERROR_FILTER_NOT_FOUND;
+            goto fail;
+        }
+
+        AVFilterContext *abuffer_ctx = avfilter_graph_alloc_filter(filter_graph, abuffer, NULL);
+        if (!abuffer_ctx) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Could not allocate the abuffer instance");
+            err = AVERROR(ENOMEM);
+            goto fail;
+        }
+
+        #if LIBAVCODEC_VERSION_MAJOR < 60
+        av_get_channel_layout_string(ch_layout, sizeof(ch_layout), 0, AV_CH_LAYOUT_STEREO);
+        #else
+        av_channel_layout_describe(&audio_codec_context->ch_layout, ch_layout, sizeof(ch_layout));
+        #endif
+        av_opt_set    (abuffer_ctx, "channel_layout", ch_layout,                                               AV_OPT_SEARCH_CHILDREN);
+        av_opt_set    (abuffer_ctx, "sample_fmt",     av_get_sample_fmt_name(audio_codec_context->sample_fmt), AV_OPT_SEARCH_CHILDREN);
+        av_opt_set_q  (abuffer_ctx, "time_base",      audio_codec_context->time_base,                          AV_OPT_SEARCH_CHILDREN);
+        av_opt_set_int(abuffer_ctx, "sample_rate",    audio_codec_context->sample_rate,                        AV_OPT_SEARCH_CHILDREN);
+        av_opt_set_int(abuffer_ctx, "bit_rate",       audio_codec_context->bit_rate,                           AV_OPT_SEARCH_CHILDREN);
+
+        err = avfilter_init_str(abuffer_ctx, NULL);
+        if (err < 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Could not initialize the abuffer filter");
+            goto fail;
+        }
+
+        src_filter_ctx[i] = abuffer_ctx;
+    }
+
+    mix_filter = avfilter_get_by_name("amix");
+    if (!mix_filter) {
+        av_log(NULL, AV_LOG_ERROR, "Could not find the mix filter.\n");
+        err = AVERROR_FILTER_NOT_FOUND;
+        goto fail;
+    }
+
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(7, 107, 100)
+    snprintf(args, sizeof(args), "inputs=%d:normalize=%s", (int)num_sources, normalize ? "true" : "false");
+#else
+    snprintf(args, sizeof(args), "inputs=%d", (int)num_sources);
+    gsr_log(GSR_LOG_LEVEL_WARNING, "your ffmpeg version doesn't support disabling normalizing of mixed audio. Volume might be lower than expected");
+#endif
+
+    err = avfilter_graph_create_filter(&mix_ctx, mix_filter, "amix", args, NULL, filter_graph);
+    if (err < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Cannot create audio amix filter\n");
+        goto fail;
+    }
+
+    abuffersink = avfilter_get_by_name("abuffersink");
+    if (!abuffersink) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "Could not find the abuffersink filter");
+        err = AVERROR_FILTER_NOT_FOUND;
+        goto fail;
+    }
+
+    abuffersink_ctx = avfilter_graph_alloc_filter(filter_graph, abuffersink, "sink");
+    if (!abuffersink_ctx) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "Could not allocate the abuffersink instance");
+        err = AVERROR(ENOMEM);
+        goto fail;
+    }
+
+    err = avfilter_init_str(abuffersink_ctx, NULL);
+    if (err < 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "Could not initialize the abuffersink instance");
+        goto fail;
+    }
+
+    err = 0;
+    for(size_t i = 0; i < num_sources; ++i) {
+        AVFilterContext *src_ctx = src_filter_ctx[i];
+        if (err >= 0)
+            err = avfilter_link(src_ctx, 0, mix_ctx, i);
+    }
+    if (err >= 0)
+        err = avfilter_link(mix_ctx, 0, abuffersink_ctx, 0);
+    if (err < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Error connecting filters\n");
+        goto fail;
+    }
+
+    err = avfilter_graph_config(filter_graph, NULL);
+    if (err < 0) {
+        av_log(NULL, AV_LOG_ERROR, "Error configuring the filter graph\n");
+        goto fail;
+    }
+
+    /* Make sure the sink always outputs frames with the exact amount of samples the audio encoder wants,
+       otherwise the audio encoder rejects the frame and that piece of audio is lost */
+    av_buffersink_set_frame_size(abuffersink_ctx, audio_codec_context->frame_size);
+
+    *graph = filter_graph;
+    *sink = abuffersink_ctx;
+
+    return 0;
+
+fail:
+    avfilter_graph_free(&filter_graph);
+    memset(src_filter_ctx, 0, num_sources * sizeof(AVFilterContext*));  // possibly unnecessary?
+    return err;
+}
+
+static void audio_device_send_frame(gsr_audio_capture *self, gsr_audio_track *track, gsr_audio_device_capture *device) {
+    if(track->graph) {
+        // TODO: av_buffersrc_add_frame
+        if(av_buffersrc_write_frame(device->src_filter_ctx, device->frame) < 0)
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to add audio frame to filter");
+    } else {
+        if(avcodec_send_frame(track->codec_context, device->frame) >= 0) {
+            // TODO: Move to separate thread because this could write to network (for example when livestreaming)
+            gsr_encoder_receive_packets(self->encoder, track->codec_context, device->frame->pts, track->stream_index);
+        } else {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to encode audio");
+        }
+        track->pts += track->codec_context->frame_size;
+    }
+
+    device->frame->pts += track->codec_context->frame_size;
+}
+
+static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audio_track *track, gsr_audio_device_capture *device, gsr_audio_resampler *resampler) {
+    while(gsr_audio_resampler_has_frame(resampler)) {
+        // The frame has to be made writable again if the frame was already sent to the audio filter because the audio filter only references
+        // the frame data instead of copying it. Without this the sent frames data would be overwritten with the new audio data.
+        if(av_frame_make_writable(device->frame) < 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to make audio frame writable");
+            return false;
+        }
+
+        if(!gsr_audio_resampler_read_frame(resampler, device->frame))
+            return false;
+
+        pthread_mutex_lock(&self->filter_mutex);
+        audio_device_send_frame(self, track, device);
+        pthread_mutex_unlock(&self->filter_mutex);
+    }
+    return true;
+}
+
+static int64_t audio_device_get_num_missing_frames(int64_t num_missing_samples, int frame_size, bool got_audio_data, bool has_sound_device) {
+    int64_t num_missing_frames = num_missing_samples > 0 ? num_missing_samples / frame_size : 0;
+    if(got_audio_data)
+        num_missing_frames = num_missing_frames > 1 ? num_missing_frames - 1 : 0;
+
+    if(!has_sound_device)
+        return num_missing_frames < 1 ? 1 : num_missing_frames;
+
+    if((num_missing_frames >= 1 && got_audio_data) || num_missing_frames >= AUDIO_MAX_MISSING_FRAMES_WITHOUT_DATA)
+        return num_missing_frames;
+
+    return 0;
+}
+
+static bool audio_device_write_silence(gsr_audio_resampler *resampler, const uint8_t *empty_audio, int frame_size, int64_t num_frames) {
+    for(int64_t i = 0; i < num_frames; ++i) {
+        if(!gsr_audio_resampler_write(resampler, empty_audio, frame_size))
+            return false;
+    }
+    return true;
+}
+
+static void* audio_device_thread(void *userdata) {
+    const HRESULT com_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    const gsr_audio_device_thread_userdata *thread_userdata = userdata;
+    gsr_audio_capture *self = thread_userdata->audio_capture;
+    gsr_audio_track *track = thread_userdata->track;
+    gsr_audio_device_capture *device = thread_userdata->device;
+    gsr_recording_clock *clock = self->clock;
+    const atomic_int *running = self->running;
+    const bool has_sound_device = device->sound_device.handle != NULL;
+
+    const int frame_size = track->codec_context->frame_size;
+    const int sample_rate = track->codec_context->sample_rate;
+    const double frame_duration_seconds = (double)frame_size / (double)sample_rate;
+    const int64_t frame_duration_us = llround(frame_duration_seconds * 1000000.0);
+
+    const enum AVSampleFormat sound_device_sample_format = audio_format_to_sample_format(audio_codec_context_get_audio_format(track->codec_context));
+    gsr_audio_resampler resampler;
+    if(!gsr_audio_resampler_init(&resampler, track->codec_context, sound_device_sample_format)) {
+        if(SUCCEEDED(com_hr))
+            CoUninitialize();
+        return NULL;
+    }
+
+    /* The sound device is opened before the recording starts, so it can contain old audio from before the recording started.
+       Discard it so the recording doesn't start with old audio. */
+    if(has_sound_device)
+        sound_device_flush(&device->sound_device);
+
+    while(atomic_load(running)) {
+        void *sound_buffer;
+        int sound_buffer_size = -1;
+        double latency_seconds = 0.0;
+        const double time_before_read_seconds = clock_get_monotonic_seconds();
+        if(has_sound_device)
+            sound_buffer_size = sound_device_read_next_chunk(&device->sound_device, &sound_buffer, frame_duration_seconds * 2.0, &latency_seconds);
+
+        const bool got_audio_data = sound_buffer_size >= 0;
+        const double this_audio_frame_time = gsr_recording_clock_get_time(clock) - latency_seconds;
+
+        if(gsr_recording_clock_is_paused(clock)) {
+            if(!has_sound_device)
+                av_usleep(frame_duration_us);
+
+            continue;
+        }
+
+        // Fucking hell is there a better way to do this? I JUST WANT TO KEEP VIDEO AND AUDIO SYNCED HOLY FUCK I WANT TO KILL MYSELF NOW.
+        // THIS PIECE OF SHIT WANTS EMPTY FRAMES OTHERWISE VIDEO PLAYS TOO FAST TO KEEP UP WITH AUDIO OR THE AUDIO PLAYS TOO EARLY.
+        // BUT WE CANT USE DELAYS TO GIVE DUMMY DATA BECAUSE PULSEAUDIO MIGHT GIVE AUDIO A BIG DELAYED!!!
+        // This garbage is needed because we want to produce constant frame rate videos instead of variable frame rate
+        // videos because bad software such as video editing software and VLC do not support variable frame rate software,
+        // despite nvidia shadowplay and xbox game bar producing variable frame rate videos.
+        // So we have to make sure we produce frames at the same relative rate as the video.
+        // Fill the missing frames with silence. Duplicating the previous audio frame to fill the gap instead
+        // sounds like a stutter and it's especially noticeable at the start of the recording when the audio device
+        // hasn't started to deliver audio at a stable rate yet, which repeats the first audio frame multiple times.
+        const double num_expected_samples = (this_audio_frame_time - gsr_recording_clock_get_start_time(clock)) * sample_rate;
+        const int64_t num_missing_samples = (int64_t)floor(num_expected_samples) - gsr_audio_resampler_get_num_output_samples(&resampler);
+        const int64_t num_missing_frames = audio_device_get_num_missing_frames(num_missing_samples, frame_size, got_audio_data, has_sound_device);
+        if(!audio_device_write_silence(&resampler, self->empty_audio, frame_size, num_missing_frames))
+            break;
+
+        if(got_audio_data) {
+            const double num_excess_samples = gsr_audio_resampler_get_num_output_samples(&resampler) - num_expected_samples;
+            gsr_audio_resampler_compensate_drift(&resampler, num_excess_samples);
+            const bool drop_audio = num_excess_samples >= frame_size * AUDIO_MAX_EXCESS_FRAMES;
+            if(!drop_audio && !gsr_audio_resampler_write(&resampler, sound_buffer, frame_size))
+                break;
+        }
+
+        if(!audio_device_send_resampled_frames(self, track, device, &resampler))
+            break;
+
+        if(!has_sound_device) {
+            av_usleep(frame_duration_us);
+        } else if(!got_audio_data) {
+            // TODO: Maybe sleep for time_to_sleep_until_next_frame/4? for better latency
+            const double time_to_read_seconds = clock_get_monotonic_seconds() - time_before_read_seconds;
+            const double time_to_sleep_until_next_frame = frame_duration_seconds - time_to_read_seconds;
+            if(time_to_sleep_until_next_frame > 0.0)
+                av_usleep(time_to_sleep_until_next_frame * 1000ULL * 1000ULL);
+        }
+    }
+
+    gsr_audio_resampler_deinit(&resampler);
+    if(SUCCEEDED(com_hr))
+        CoUninitialize();
+    return NULL;
+}
+
+static void audio_track_encode_filtered_frames(gsr_audio_capture *self, gsr_audio_track *track, AVFrame *aframe) {
+    while(av_buffersink_get_frame(track->sink, aframe) >= 0) {
+        aframe->pts = track->pts;
+        if(avcodec_send_frame(track->codec_context, aframe) >= 0) {
+            /* TODO: Move to separate thread because this could write to network (for example when livestreaming) */
+            gsr_encoder_receive_packets(self->encoder, track->codec_context, aframe->pts, track->stream_index);
+        } else {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to encode audio");
+        }
+        av_frame_unref(aframe);
+        track->pts += track->codec_context->frame_size;
+    }
+}
+
+static void* amix_thread(void *userdata) {
+    gsr_audio_capture *self = userdata;
+    AVFrame *aframe = av_frame_alloc();
+    while(atomic_load(self->running)) {
+        pthread_mutex_lock(&self->filter_mutex);
+        for(size_t i = 0; i < self->num_tracks; ++i) {
+            gsr_audio_track *track = &self->tracks[i];
+            if(!track->sink)
+                continue;
+
+            audio_track_encode_filtered_frames(self, track, aframe);
+        }
+        pthread_mutex_unlock(&self->filter_mutex);
+        av_usleep(5 * 1000); /* 5 milliseconds */
+    }
+    av_frame_free(&aframe);
+    return NULL;
+}
+
+int gsr_audio_capture_init(gsr_audio_capture *self, gsr_encoder *encoder, gsr_recording_clock *clock, const atomic_int *running) {
+    memset(self, 0, sizeof(*self));
+    self->encoder = encoder;
+    self->clock = clock;
+    self->running = running;
+
+    if(pthread_mutex_init(&self->filter_mutex, NULL) != 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_audio_capture_init: failed to initialize mutex");
+        return GSR_ERROR_GENERIC;
+    }
+    self->filter_mutex_initialized = true;
+
+    return GSR_ERROR_OK;
+}
+
+void gsr_audio_capture_deinit(gsr_audio_capture *self) {
+    gsr_audio_capture_join_threads(self);
+
+    for(size_t i = 0; i < self->num_tracks; ++i) {
+        gsr_audio_track_deinit(&self->tracks[i]);
+    }
+
+    if(self->tracks) {
+        free(self->tracks);
+        self->tracks = NULL;
+    }
+    self->num_tracks = 0;
+    self->capacity_tracks = 0;
+
+    if(self->empty_audio) {
+        free(self->empty_audio);
+        self->empty_audio = NULL;
+    }
+
+    if(self->filter_mutex_initialized) {
+        pthread_mutex_destroy(&self->filter_mutex);
+        self->filter_mutex_initialized = false;
+    }
+}
+
+bool gsr_audio_capture_add_track(gsr_audio_capture *self, const gsr_audio_track *track) {
+    if(!gsr_array_ensure_capacity((void**)&self->tracks, self->num_tracks, &self->capacity_tracks, sizeof(gsr_audio_track)))
+        return false;
+
+    self->tracks[self->num_tracks] = *track;
+    ++self->num_tracks;
+    return true;
+}
+
+int gsr_audio_capture_start(gsr_audio_capture *self, int audio_max_frame_size, bool uses_amix) {
+    const size_t audio_buffer_size = audio_max_frame_size * 4 * 2; /* max 4 bytes/sample, 2 channels */
+    self->empty_audio = calloc(1, audio_buffer_size);
+    if(!self->empty_audio) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create empty audio");
+        return GSR_ERROR_GENERIC;
+    }
+
+    for(size_t i = 0; i < self->num_tracks; ++i) {
+        gsr_audio_track *track = &self->tracks[i];
+        for(size_t j = 0; j < track->num_audio_devices; ++j) {
+            gsr_audio_device_capture *device = &track->audio_devices[j];
+            device->thread_userdata.audio_capture = self;
+            device->thread_userdata.track = track;
+            device->thread_userdata.device = device;
+            if(pthread_create(&device->thread, NULL, audio_device_thread, &device->thread_userdata) != 0) {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create audio thread");
+                return GSR_ERROR_GENERIC;
+            }
+            device->thread_created = true;
+        }
+    }
+
+    if(uses_amix) {
+        if(pthread_create(&self->amix_thread, NULL, amix_thread, self) != 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create audio mix thread");
+            return GSR_ERROR_GENERIC;
+        }
+        self->amix_thread_created = true;
+    }
+
+    return GSR_ERROR_OK;
+}
+
+void gsr_audio_capture_join_threads(gsr_audio_capture *self) {
+    for(size_t i = 0; i < self->num_tracks; ++i) {
+        gsr_audio_track *track = &self->tracks[i];
+        for(size_t j = 0; j < track->num_audio_devices; ++j) {
+            gsr_audio_device_capture *device = &track->audio_devices[j];
+            if(device->thread_created) {
+                pthread_join(device->thread, NULL);
+                device->thread_created = false;
+            }
+        }
+    }
+
+    if(self->amix_thread_created) {
+        pthread_join(self->amix_thread, NULL);
+        self->amix_thread_created = false;
+    }
+}
+
+void gsr_audio_capture_flush(gsr_audio_capture *self) {
+    AVFrame *aframe = av_frame_alloc();
+
+    pthread_mutex_lock(&self->filter_mutex);
+    for(size_t i = 0; i < self->num_tracks; ++i) {
+        gsr_audio_track *track = &self->tracks[i];
+        if(!track->codec_context)
+            continue;
+
+        if(track->sink && aframe) {
+            for(size_t j = 0; j < track->num_audio_devices; ++j) {
+                AVFilterContext *src_filter_ctx = track->audio_devices[j].src_filter_ctx;
+                if(src_filter_ctx && av_buffersrc_add_frame(src_filter_ctx, NULL) < 0)
+                    gsr_log(GSR_LOG_LEVEL_ERROR, "failed to flush audio filter");
+            }
+            audio_track_encode_filtered_frames(self, track, aframe);
+        }
+
+        if(avcodec_send_frame(track->codec_context, NULL) >= 0)
+            gsr_encoder_receive_packets(self->encoder, track->codec_context, track->pts, track->stream_index);
+    }
+    pthread_mutex_unlock(&self->filter_mutex);
+
+    av_frame_free(&aframe);
+}
+
+void gsr_audio_capture_lock_filter(gsr_audio_capture *self) {
+    pthread_mutex_lock(&self->filter_mutex);
+}
+
+void gsr_audio_capture_unlock_filter(gsr_audio_capture *self) {
+    pthread_mutex_unlock(&self->filter_mutex);
+}
+
+static int audio_track_alloc_devices(gsr_audio_track *self, size_t num_devices) {
+    self->audio_devices = calloc(num_devices, sizeof(gsr_audio_device_capture));
+    if(!self->audio_devices) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to allocate audio devices");
+        return GSR_ERROR_GENERIC;
+    }
+    return GSR_ERROR_OK;
+}
+
+int gsr_audio_track_init_device_inputs(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix) {
+    const int alloc_result = audio_track_alloc_devices(self, merged_audio_inputs->num_items);
+    if(alloc_result != GSR_ERROR_OK)
+        return alloc_result;
+
+    for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+        const gsr_audio_input *audio_input = &merged_audio_inputs->items[i];
+        gsr_audio_device_capture *device = &self->audio_devices[i];
+        device->audio_input = *audio_input;
+        device->src_filter_ctx = use_amix ? src_filter_ctx[i] : NULL;
+
+        if(audio_input->name[0] == '\0') {
+            device->sound_device.handle = NULL;
+            device->sound_device.frames = 0;
+        } else {
+            char description[GSR_AUDIO_INPUT_NAME_MAX_SIZE + 8];
+            snprintf(description, sizeof(description), "gsr-%s", audio_input->name);
+            if(sound_device_get_by_name(&device->sound_device, description, audio_input->name, description, num_channels, audio_codec_context->frame_size, audio_codec_context_get_audio_format(audio_codec_context)) != 0) {
+                gsr_log(GSR_LOG_LEVEL_ERROR, "failed to get \"%s\" audio device", audio_input->name);
+                return GSR_ERROR_GENERIC;
+            }
+        }
+
+        device->frame = create_audio_frame(audio_codec_context);
+        if(!device->frame)
+            return GSR_ERROR_GENERIC;
+        device->frame->pts = -audio_codec_context->frame_size * num_audio_frames_shift;
+
+        ++self->num_audio_devices;
+    }
+
+    return GSR_ERROR_OK;
+}
+
+#ifdef GSR_APP_AUDIO
+int gsr_audio_track_init_application_input(gsr_audio_track *self, const gsr_merged_audio_inputs *merged_audio_inputs, AVCodecContext *audio_codec_context, int num_channels, double num_audio_frames_shift, AVFilterContext **src_filter_ctx, bool use_amix) {
+    /* On Windows, create one stream per device input, one stream per non-inverted app input,
+       and one combined stream for inverted app input(s) so all apps on the track are captured and mixed. */
+    const char *inverted_app_names[GSR_MAX_AUDIO_SOURCES_PER_TRACK];
+    size_t num_inverted_app_names = 0;
+    size_t num_device_inputs = 0;
+    size_t num_normal_app_inputs = 0;
+
+    for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+        const gsr_audio_input *in = &merged_audio_inputs->items[i];
+        if(in->type == GSR_AUDIO_INPUT_TYPE_APPLICATION) {
+            if(in->inverted) {
+                if(num_inverted_app_names < GSR_MAX_AUDIO_SOURCES_PER_TRACK)
+                    inverted_app_names[num_inverted_app_names++] = in->name;
+            } else {
+                ++num_normal_app_inputs;
+            }
+        } else if(in->type == GSR_AUDIO_INPUT_TYPE_DEVICE) {
+            ++num_device_inputs;
+        }
+    }
+
+    const size_t total_streams = num_device_inputs + num_normal_app_inputs + (num_inverted_app_names > 0 ? 1 : 0);
+    const int alloc_result = audio_track_alloc_devices(self, total_streams);
+    if(alloc_result != GSR_ERROR_OK)
+        return alloc_result;
+
+    size_t dev_idx = 0;
+    for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+        const gsr_audio_input *in = &merged_audio_inputs->items[i];
+        if(in->type != GSR_AUDIO_INPUT_TYPE_DEVICE)
+            continue;
+
+        gsr_audio_device_capture *device = &self->audio_devices[dev_idx];
+        device->audio_input = *in;
+        device->src_filter_ctx = use_amix ? src_filter_ctx[dev_idx] : NULL;
+
+        if(sound_device_get_by_name(&device->sound_device, in->name, in->name, in->name, num_channels, audio_codec_context->frame_size, audio_codec_context_get_audio_format(audio_codec_context)) != 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to get \"%s\" audio device", in->name);
+            return GSR_ERROR_GENERIC;
+        }
+
+        device->frame = create_audio_frame(audio_codec_context);
+        if(!device->frame)
+            return GSR_ERROR_GENERIC;
+        device->frame->pts = (int64_t)(-audio_codec_context->frame_size * num_audio_frames_shift);
+        ++self->num_audio_devices;
+        ++dev_idx;
+    }
+
+    for(size_t i = 0; i < merged_audio_inputs->num_items; ++i) {
+        const gsr_audio_input *in = &merged_audio_inputs->items[i];
+        if(in->type != GSR_AUDIO_INPUT_TYPE_APPLICATION || in->inverted)
+            continue;
+
+        gsr_audio_device_capture *device = &self->audio_devices[dev_idx];
+        device->audio_input = *in;
+        device->src_filter_ctx = use_amix ? src_filter_ctx[dev_idx] : NULL;
+        const char *single_app[1] = { in->name };
+        if(sound_device_open_win32_app_audio(&device->sound_device, single_app, 1, false, num_channels, audio_codec_context->frame_size, audio_codec_context_get_audio_format(audio_codec_context)) != 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to open Windows application audio capture for \"%s\"", in->name);
+            return GSR_ERROR_GENERIC;
+        }
+        device->frame = create_audio_frame(audio_codec_context);
+        if(!device->frame)
+            return GSR_ERROR_GENERIC;
+        device->frame->pts = (int64_t)(-audio_codec_context->frame_size * num_audio_frames_shift);
+        ++self->num_audio_devices;
+        ++dev_idx;
+    }
+
+    if(num_inverted_app_names > 0) {
+        gsr_audio_device_capture *device = &self->audio_devices[dev_idx];
+        device->src_filter_ctx = use_amix ? src_filter_ctx[dev_idx] : NULL;
+        if(sound_device_open_win32_app_audio(&device->sound_device, inverted_app_names, num_inverted_app_names, true, num_channels, audio_codec_context->frame_size, audio_codec_context_get_audio_format(audio_codec_context)) != 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to open Windows inverted application audio capture");
+            return GSR_ERROR_GENERIC;
+        }
+        device->frame = create_audio_frame(audio_codec_context);
+        if(!device->frame)
+            return GSR_ERROR_GENERIC;
+        device->frame->pts = (int64_t)(-audio_codec_context->frame_size * num_audio_frames_shift);
+        ++self->num_audio_devices;
+    }
+
+    return GSR_ERROR_OK;
+}
+#endif
+
+void gsr_audio_track_deinit(gsr_audio_track *self) {
+    for(size_t i = 0; i < self->num_audio_devices; ++i) {
+        gsr_audio_device_capture *device = &self->audio_devices[i];
+        sound_device_close(&device->sound_device);
+        if(device->frame)
+            av_frame_free(&device->frame);
+    }
+
+    if(self->audio_devices) {
+        free(self->audio_devices);
+        self->audio_devices = NULL;
+    }
+    self->num_audio_devices = 0;
+
+    if(self->graph)
+        avfilter_graph_free(&self->graph);
+
+    if(self->codec_context)
+        avcodec_free_context(&self->codec_context);
+}
+
