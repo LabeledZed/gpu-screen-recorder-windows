@@ -68,7 +68,7 @@ target_include_directories(gpu-screen-recorder PRIVATE
 )
 
 target_compile_definitions(gpu-screen-recorder PRIVATE
-    GSR_VERSION="6.2.3"
+    GSR_VERSION="6.2.3b"
     GSR_APP_AUDIO=1
     _CRT_SECURE_NO_WARNINGS
 )
@@ -121,7 +121,7 @@ target_include_directories(gsr-cli PRIVATE
 )
 
 target_compile_definitions(gsr-cli PRIVATE
-    GSR_VERSION="6.2.3"
+    GSR_VERSION="6.2.3b"
     _CRT_SECURE_NO_WARNINGS
 )
 

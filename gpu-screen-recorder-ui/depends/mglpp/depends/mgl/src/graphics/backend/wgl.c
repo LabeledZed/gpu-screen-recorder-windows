@@ -20,6 +20,71 @@ typedef struct {
     bool pixel_format_set;
 } mgl_graphics_wgl;
 
+static int wgl_choose_alpha_pixel_format(HDC hdc, bool want_depth, bool want_stencil, PIXELFORMATDESCRIPTOR *out_pfd) {
+    PIXELFORMATDESCRIPTOR query;
+    memset(&query, 0, sizeof(query));
+    query.nSize = sizeof(query);
+    int max_pf = DescribePixelFormat(hdc, 1, sizeof(query), &query);
+
+    int best_pf = 0;
+    int best_score = -1;
+    PIXELFORMATDESCRIPTOR best_pfd;
+    memset(&best_pfd, 0, sizeof(best_pfd));
+
+    for(int i = 1; i <= max_pf; ++i) {
+        PIXELFORMATDESCRIPTOR cand;
+        memset(&cand, 0, sizeof(cand));
+        if(DescribePixelFormat(hdc, i, sizeof(cand), &cand) <= 0)
+            continue;
+
+        const DWORD required_flags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+        if((cand.dwFlags & required_flags) != required_flags)
+            continue;
+        if(cand.iPixelType != PFD_TYPE_RGBA)
+            continue;
+        if(cand.cRedBits < 8 || cand.cGreenBits < 8 || cand.cBlueBits < 8 || cand.cAlphaBits < 8)
+            continue;
+        if(want_depth && cand.cDepthBits < 16)
+            continue;
+        if(want_stencil && cand.cStencilBits < 8)
+            continue;
+
+        int score = 0;
+        if(!(cand.dwFlags & PFD_GENERIC_FORMAT))
+            score += 10000;
+        if(cand.dwFlags & PFD_SUPPORT_COMPOSITION)
+            score += 5000;
+        /* Prefer PFD_SWAP_COPY over PFD_SWAP_EXCHANGE so drivers/DWM don't promote
+           a monitor-sized borderless WS_POPUP window to an opaque flip plane. */
+        if(cand.dwFlags & PFD_SWAP_COPY)
+            score += 2000;
+        else if(cand.dwFlags & PFD_SWAP_EXCHANGE)
+            score -= 500;
+        if(cand.cRedBits == 8 && cand.cGreenBits == 8 && cand.cBlueBits == 8 && cand.cAlphaBits == 8)
+            score += 200;
+        if(!want_depth && cand.cDepthBits == 0)
+            score += 100;
+        else if(want_depth && cand.cDepthBits == 24)
+            score += 100;
+        if(!want_stencil && cand.cStencilBits == 0)
+            score += 50;
+        else if(want_stencil && cand.cStencilBits == 8)
+            score += 50;
+        if(cand.cAuxBuffers == 0)
+            score += 10;
+
+        if(score > best_score) {
+            best_score = score;
+            best_pf = i;
+            best_pfd = cand;
+        }
+    }
+
+    if(best_pf > 0 && out_pfd)
+        *out_pfd = best_pfd;
+    return best_pf;
+}
+
 static bool wgl_setup_for_window(mgl_graphics_wgl *wgl, HWND hwnd) {
     if(wgl->hglrc && wgl->hwnd == hwnd)
         return true;
@@ -59,12 +124,25 @@ static bool wgl_setup_for_window(mgl_graphics_wgl *wgl, HWND hwnd) {
         pfd.cStencilBits = wgl->stencil_buffer ? 8 : 0;
         pfd.iLayerType = PFD_MAIN_PLANE;
 
-        int pf = ChoosePixelFormat(wgl->hdc, &pfd);
-        if(!pf || !SetPixelFormat(wgl->hdc, pf, &pfd)) {
+        int pf = 0;
+        PIXELFORMATDESCRIPTOR chosen_pfd = pfd;
+        if(wgl->alpha) {
+            pf = wgl_choose_alpha_pixel_format(wgl->hdc, wgl->depth_buffer, wgl->stencil_buffer, &chosen_pfd);
+        }
+        if(!pf) {
+            pf = ChoosePixelFormat(wgl->hdc, &pfd);
+            if(pf)
+                DescribePixelFormat(wgl->hdc, pf, sizeof(chosen_pfd), &chosen_pfd);
+        }
+        if(!pf || !SetPixelFormat(wgl->hdc, pf, &chosen_pfd)) {
             fprintf(stderr, "mgl error: mgl_graphics_wgl: ChoosePixelFormat/SetPixelFormat failed\n");
             ReleaseDC(hwnd, wgl->hdc);
             wgl->hdc = NULL;
             return false;
+        }
+        if(wgl->alpha && (!(chosen_pfd.dwFlags & PFD_SUPPORT_COMPOSITION) || chosen_pfd.cAlphaBits < 8)) {
+            fprintf(stderr, "mgl warning: mgl_graphics_wgl: chosen pixel format %d lacks composition/alpha (flags=0x%08lX alpha=%d)\n",
+                    pf, (unsigned long)chosen_pfd.dwFlags, (int)chosen_pfd.cAlphaBits);
         }
         wgl->pixel_format_set = true;
     }
@@ -85,8 +163,15 @@ static bool wgl_setup_for_window(mgl_graphics_wgl *wgl, HWND hwnd) {
         bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
         bb.fEnable = TRUE;
         bb.hRgnBlur = rgn;
-        DwmEnableBlurBehindWindow(hwnd, &bb);
+        HRESULT hr = DwmEnableBlurBehindWindow(hwnd, &bb);
+        if(FAILED(hr))
+            fprintf(stderr, "mgl warning: mgl_graphics_wgl: DwmEnableBlurBehindWindow failed (0x%08lX)\n", (unsigned long)hr);
         if(rgn) DeleteObject(rgn);
+
+        MARGINS margins = { -1, -1, -1, -1 };
+        hr = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        if(FAILED(hr))
+            fprintf(stderr, "mgl warning: mgl_graphics_wgl: DwmExtendFrameIntoClientArea failed (0x%08lX)\n", (unsigned long)hr);
     }
 
     return true;

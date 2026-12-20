@@ -12,7 +12,7 @@
 ;   out, labeled "(administrator)", and explained via tooltip.
 
 #define MyAppName "GPU Screen Recorder"
-#define MyAppVersion "6.2.3"
+#define MyAppVersion "6.2.3b"
 #define MyAppPublisher "GPU Screen Recorder"
 #define MyAppURL "https://git.dec05eba.com/gpu-screen-recorder/about/"
 #define MyAppExeName "gsr-ui.exe"
