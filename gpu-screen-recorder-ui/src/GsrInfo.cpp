@@ -7,11 +7,17 @@
 
 namespace gsr {
     bool GsrVersion::operator>(const GsrVersion &other) const {
-        return major > other.major || (major == other.major && minor > other.minor) || (major == other.major && minor == other.minor && patch > other.patch);
+        if(major != other.major) return major > other.major;
+        if(minor != other.minor) return minor > other.minor;
+        if(patch != other.patch) return patch > other.patch;
+        return suffix > other.suffix;
     }
 
     bool GsrVersion::operator>=(const GsrVersion &other) const {
-        return major > other.major || (major == other.major && minor > other.minor) || (major == other.major && minor == other.minor && patch >= other.patch);
+        if(major != other.major) return major > other.major;
+        if(minor != other.minor) return minor > other.minor;
+        if(patch != other.patch) return patch > other.patch;
+        return suffix >= other.suffix;
     }
 
     bool GsrVersion::operator<(const GsrVersion &other) const {
@@ -23,7 +29,7 @@ namespace gsr {
     }
 
     bool GsrVersion::operator==(const GsrVersion &other) const {
-        return major == other.major && minor == other.minor && patch == other.patch;
+        return major == other.major && minor == other.minor && patch == other.patch && suffix == other.suffix;
     }
 
     bool GsrVersion::operator!=(const GsrVersion &other) const {
@@ -35,32 +41,44 @@ namespace gsr {
         if(major == 0 && minor == 0 && patch == 0)
             result = "Unknown";
         else
-            result = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+            result = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch) + suffix;
         return result;
     }
 
-    /* Returns -1 on error */
-    static int parse_u8(const char *str, int size) {
+    /* Returns -1 on error. If suffix_out is non-null, stops at the first non-digit after reading at least one digit. */
+    static int parse_u8(const char *str, int size, std::string_view *suffix_out = nullptr) {
         if(size <= 0)
             return -1;
 
         int result = 0;
-        for(int i = 0; i < size; ++i) {
+        int i = 0;
+        for(; i < size; ++i) {
             char c = str[i];
             if(c >= '0' && c <= '9') {
                 result = result * 10 + (c - '0');
                 if(result > 255)
                     return -1;
             } else {
-                return -1;
+                break;
             }
+        }
+
+        if(i == 0)
+            return -1;
+
+        if(i < size) {
+            if(suffix_out)
+                *suffix_out = std::string_view(str + i, size - i);
+            else
+                return -1;
         }
         return result;
     }
 
     static GsrVersion parse_gsr_version(const std::string_view str) {
         GsrVersion result;
-        uint8_t numbers[3];
+        uint8_t numbers[3] = {0, 0, 0};
+        std::string_view suffix;
         int number_index = 0;
 
         size_t index = 0;
@@ -69,15 +87,16 @@ namespace gsr {
             if(next_index == std::string::npos)
                 next_index = str.size();
 
-            const int number = parse_u8(str.data() + index, next_index - index);
-            if(number == -1) {
-                fprintf(stderr, "Error: gpu-screen-recorder --info contains invalid gsr version: %.*s\n", (int)str.size(), str.data());
-                return {0, 0, 0};
-            }
-
             if(number_index >= 3) {
                 fprintf(stderr, "Error: gpu-screen-recorder --info contains invalid gsr version: %.*s\n", (int)str.size(), str.data());
-                return {0, 0, 0};
+                return {0, 0, 0, ""};
+            }
+
+            const bool is_patch = (number_index == 2 && next_index == str.size());
+            const int number = parse_u8(str.data() + index, next_index - index, is_patch ? &suffix : nullptr);
+            if(number == -1) {
+                fprintf(stderr, "Error: gpu-screen-recorder --info contains invalid gsr version: %.*s\n", (int)str.size(), str.data());
+                return {0, 0, 0, ""};
             }
 
             numbers[number_index] = number;
@@ -90,6 +109,7 @@ namespace gsr {
         result.major = numbers[0];
         result.minor = numbers[1];
         result.patch = numbers[2];
+        result.suffix = suffix;
         return result;
     }
 

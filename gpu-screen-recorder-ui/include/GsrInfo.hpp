@@ -62,6 +62,7 @@ namespace gsr {
         uint8_t major = 0;
         uint8_t minor = 0;
         uint8_t patch = 0;
+        std::string suffix;
 
         bool operator>(const GsrVersion &other) const;
         bool operator>=(const GsrVersion &other) const;
