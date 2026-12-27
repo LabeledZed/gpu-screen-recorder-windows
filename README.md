@@ -20,7 +20,7 @@ Includes a ShadowPlay-style fullscreen overlay (`Alt+Z`) and windowed UI, instan
 ### Supported Codecs & Formats
 
 * **Video codecs:** H.264 (default), HEVC (8-bit, 10-bit, HDR), AV1 (8-bit, 10-bit, HDR)
-* **Audio codecs:** Opus (default), AAC, MP3
+* **Audio codecs:** AAC (default), Opus, MP3
 * **Containers:** `.mp4`, `.mkv`, `.mov`
 * **Image formats (screenshots):** JPEG, PNG
 
